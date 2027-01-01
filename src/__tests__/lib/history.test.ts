@@ -47,6 +47,21 @@ describe('loadHistory', () => {
     expect(loadHistory()).toEqual([])
   })
 
+  it('returns empty array when stored value is null', () => {
+    localStorage.setItem('grab-history', 'null')
+    expect(loadHistory()).toEqual([])
+  })
+
+  it('returns empty array when stored value is not a list', () => {
+    localStorage.setItem('grab-history', JSON.stringify({ foo: 'bar' }))
+    expect(loadHistory()).toEqual([])
+  })
+
+  it('returns empty array when stored value is a string', () => {
+    localStorage.setItem('grab-history', JSON.stringify('history'))
+    expect(loadHistory()).toEqual([])
+  })
+
   it('returns parsed entries when data is valid', () => {
     const entry = { id: '1', timestamp: 1000, inputs, finalScore: 72.5, bandLabel: 'Good value' }
     saveHistory([entry])
@@ -78,6 +93,12 @@ describe('addHistoryEntry', () => {
       addHistoryEntry({ ...inputs, grabFare: i }, { ...result, finalScore: i })
     }
     expect(loadHistory()).toHaveLength(10)
+  })
+
+  it('recovers when stored history is null', () => {
+    localStorage.setItem('grab-history', 'null')
+    const list = addHistoryEntry(inputs, result)
+    expect(list).toHaveLength(1)
   })
 
   it('assigns a unique id to each entry', () => {
