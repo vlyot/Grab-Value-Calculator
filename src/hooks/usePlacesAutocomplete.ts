@@ -11,6 +11,10 @@ export function usePlacesAutocomplete(countryCodes: string[] = ['SG']) {
   const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null)
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mapsReadyRef = useRef(false)
+  // Bumped whenever the current suggestions become obsolete (new query,
+  // cleared input, or a selected place); replies with a stale id are ignored
+  // so an older, slower response can never replace newer suggestions.
+  const requestIdRef = useRef(0)
 
   useEffect(() => {
     loadMapsApi()
@@ -36,10 +40,13 @@ export function usePlacesAutocomplete(countryCodes: string[] = ['SG']) {
     if (debounceTimer.current) clearTimeout(debounceTimer.current)
 
     if (!value.trim()) {
+      requestIdRef.current += 1
       setSuggestions([])
       setIsOpen(false)
       return
     }
+
+    const requestId = ++requestIdRef.current
 
     debounceTimer.current = setTimeout(async () => {
       if (!mapsReadyRef.current) {
@@ -47,6 +54,7 @@ export function usePlacesAutocomplete(countryCodes: string[] = ['SG']) {
       }
       if (!sessionTokenRef.current) return
       const predictions = await getPlacePredictions(value, sessionTokenRef.current, countryCodesRef.current)
+      if (requestIdRef.current !== requestId) return
       setSuggestions(predictions)
       setIsOpen(predictions.length > 0)
     }, DEBOUNCE_MS)
@@ -54,6 +62,7 @@ export function usePlacesAutocomplete(countryCodes: string[] = ['SG']) {
 
   const handleSelect = useCallback(
     (suggestion: PlaceSuggestion) => {
+      requestIdRef.current += 1
       setQuery(suggestion.description)
       setSuggestions([])
       setIsOpen(false)
