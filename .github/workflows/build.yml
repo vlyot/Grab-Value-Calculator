@@ -1,0 +1,145 @@
+name: Builder
+run-name: "Builder: issue #${{ inputs.issue }}"
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number
+        required: true
+        type: number
+      model:
+        description: Model to try first (empty for the top of the list)
+        type: string
+      request_cap:
+        description: Most model requests for one attempt
+        type: number
+        default: 24
+      minutes:
+        description: Time limit in minutes
+        type: number
+        default: 20
+      stand_in:
+        description: Use the stand-in model (spends no free requests)
+        type: boolean
+        default: false
+
+concurrency:
+  group: builder
+
+permissions: {}
+
+env:
+  ISSUE: ${{ inputs.issue }}
+  STAND_IN: ${{ inputs.stand_in }}
+
+jobs:
+  # Runs the AI. It can read the repository and nothing more.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      patch: ${{ steps.result.outputs.patch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm install -g @opencode/cli@2.7.0
+      - name: Read the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json number,title,body > "$RUNNER_TEMP/issue.json"
+      - name: Give the AI its own user and copy of the code
+        run: |
+          cp -r .github/builder "$RUNNER_TEMP/builder"
+          sudo useradd --create-home agent
+          sudo cp -a "$GITHUB_WORKSPACE" /tmp/work
+          sudo chown -R agent:agent /tmp/work
+      - name: Build
+        timeout-minutes: 35
+        env:
+          OPENROUTER_API_KEY: ${{ env.STAND_IN == 'true' && 'stand-in' || secrets.OPENROUTER_API_KEY }}
+          MODEL: ${{ inputs.model }}
+          REQUEST_CAP: ${{ inputs.request_cap }}
+          MINUTES: ${{ inputs.minutes }}
+          ISSUE_FILE: ${{ runner.temp }}/issue.json
+          OUT_DIR: ${{ runner.temp }}/out
+          WORK_DIR: /tmp/work
+          AGENT_USER: agent
+          AGENT_HOME: /home/agent
+        run: |
+          if [ "$STAND_IN" = "true" ]; then
+            node "$RUNNER_TEMP/builder/fake-model.ts" &
+            export OPENROUTER_UPSTREAM=http://127.0.0.1:8791
+            sleep 1
+          fi
+          node "$RUNNER_TEMP/builder/run.ts"
+      - id: result
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/out/change.patch" ]; then echo "patch=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report
+          path: ${{ runner.temp }}/out
+
+  # Tests the result on a clean machine with no secrets.
+  check:
+    needs: build
+    if: needs.build.outputs.patch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+          path: ${{ runner.temp }}/out
+      - run: git apply --index "$RUNNER_TEMP/out/change.patch"
+      - run: npm ci
+      - name: Tests, types and build
+        run: |
+          {
+            echo "## Checks on the builder's change"
+            for check in "npm test" "npx tsc -b" "npx vite build"; do
+              if $check >&2; then echo "- passed: $check"; else echo "- FAILED: $check"; fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The only job that can write. It runs none of the builder's code.
+  publish:
+    needs: [build, check]
+    if: ${{ !cancelled() && needs.build.outputs.patch == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+          path: ${{ runner.temp }}/out
+      - name: Save the change on its own branch
+        run: |
+          model=$(jq -r '.attempts[-1].model' "$RUNNER_TEMP/out/report.json" | sed 's#.*/##; s#:free$##' | tr -cd 'a-zA-Z0-9.-')
+          branch="builder-issue-$ISSUE-$model-$GITHUB_RUN_NUMBER"
+          git apply --index "$RUNNER_TEMP/out/change.patch"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Builder attempt for issue $ISSUE with $model"
+          git push -q origin "HEAD:refs/heads/$branch"
+          echo "Saved to branch $branch. Nothing was merged." >> "$GITHUB_STEP_SUMMARY"
