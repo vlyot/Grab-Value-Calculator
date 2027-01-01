@@ -10,6 +10,9 @@ const UPSTREAM = process.env.OPENROUTER_UPSTREAM ?? "https://openrouter.ai";
 const COMPLETION = /\/(chat\/completions|responses|messages)$/;
 const PROTECTED = /^(\.github\/|\.opencode\/|opencode\.jsonc?$|vercel\.json$)/;
 const STEPS_HELD_BACK = 2;
+// A busy free model often answers a little later, so wait before moving down the list.
+const PING_TRIES = 3;
+const PING_WAIT = Number(process.env.PING_WAIT_MS || 30_000);
 
 export interface Issue {
   number: number;
@@ -83,7 +86,7 @@ export interface Models {
 // Free models come and go, so every build compares the live list with ours.
 export function modelChanges(known: Models, listed: Listing[]) {
   return {
-    arrived: listed.map((m) => m.id).filter((id) => isUsable(id, listed) && !known.ranked.includes(id) && !known.passedOver.includes(id)),
+    arrived: listed.map((m) => m.id).filter((id) => !id.startsWith("~") && isUsable(id, listed) && !known.ranked.includes(id) && !known.passedOver.includes(id)),
     gone: known.ranked.filter((id) => !isUsable(id, listed)),
   };
 }
@@ -306,11 +309,16 @@ async function main() {
       attempts.push({ model, outcome: "no-quota", requests: 0, actions: [], summary: `Only ${left} free requests are left today. Try tomorrow.` });
       break;
     }
-    const ping = await api("/api/v1/chat/completions", {
-      method: "POST",
-      body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "ok" }] }),
-      signal: AbortSignal.timeout(60_000),
-    }).then((r) => r.status, () => 0);
+    let ping = 0;
+    for (let tries = 0; tries < PING_TRIES && Date.now() < deadline; tries++) {
+      if (tries) await new Promise((done) => setTimeout(done, PING_WAIT));
+      ping = await api("/api/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "ok" }] }),
+        signal: AbortSignal.timeout(60_000),
+      }).then((r) => r.status, () => 0);
+      if (ping !== 429) break;
+    }
     if (ping !== 200) {
       skipped.push(`${model} did not answer a test request (status ${ping})`);
       continue;

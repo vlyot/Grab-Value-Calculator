@@ -16,6 +16,7 @@ createServer(async (req, res) => {
     return json(200, { data: MODELS.map((id) => ({ id, pricing: { prompt: "0", completion: "0" }, supported_parameters: ["tools"] })) });
   if (req.url?.endsWith("/key")) return json(200, { data: { free_model_daily_requests: { remaining: 50 } } });
   const asked = JSON.parse(raw) as { model: string; stream?: boolean; tools?: { function: { name: string } }[] };
+  if (!asked.stream && down.includes(`busy:${asked.model}`)) return json(429, { error: { code: 429, message: "Rate limited" } });
   if (!asked.stream) return json(200, { choices: [{ message: { role: "assistant", content: "ok" } }] });
   if (process.env.FAKE_HANG) return; // never answers, to try the time limit
   if (down.includes(asked.model)) return json(404, { error: { code: 404, message: "No endpoints found" } });
