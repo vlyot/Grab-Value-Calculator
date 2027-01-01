@@ -13,7 +13,7 @@ on:
       request_cap:
         description: Most model requests for one attempt
         type: number
-        default: 25
+        default: 24
       minutes:
         description: Time limit in minutes
         type: number

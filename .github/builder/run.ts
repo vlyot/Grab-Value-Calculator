@@ -252,7 +252,7 @@ async function main() {
   const home = env("AGENT_HOME");
   const user = process.env.AGENT_USER;
   const opencode = process.env.OPENCODE_BIN ?? "opencode";
-  const cap = Number(process.env.REQUEST_CAP || 25);
+  const cap = Number(process.env.REQUEST_CAP || 24);
   const minutes = Number(process.env.MINUTES || 20);
   if (!(cap > STEPS_HELD_BACK && minutes > 0)) throw new Error("REQUEST_CAP or MINUTES is not valid");
   const here = fileURLToPath(new URL(".", import.meta.url));
