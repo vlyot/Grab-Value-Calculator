@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 const MODELS = ["z-ai/glm-5.3:free", "prime-intellect/intellect-4:free"];
 const down = (process.env.FAKE_DOWN ?? "").split(",");
 let turn = 0;
+let busy = true;
 
 createServer(async (req, res) => {
   let raw = "";
@@ -20,6 +21,11 @@ createServer(async (req, res) => {
   if (!asked.stream) return json(200, { choices: [{ message: { role: "assistant", content: "ok" } }] });
   if (process.env.FAKE_HANG) return; // never answers, to try the time limit
   if (down.includes(asked.model)) return json(404, { error: { code: 404, message: "No endpoints found" } });
+  // Busy once, so a trial build also shows how long the builder waits before it asks again.
+  if (busy) {
+    busy = false;
+    return json(429, { error: { code: 429, message: "Rate limited" } });
+  }
   console.error(`turn ${++turn} ${asked.model} tools=${asked.tools?.map((t) => t.function.name).join(",")}`);
   res.writeHead(200, { "content-type": "text/event-stream" });
   const send = (delta: unknown, finish: string | null = null) =>
